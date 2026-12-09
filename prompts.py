@@ -14,4 +14,8 @@ PROMPTS = {
         "texture, a sophisticated muted palette and a deliberate composition."
     ),
     "neutral": "Write a p5.js sketch that draws a flower.",
+    "rich": (
+        "Create a detailed, gallery-grade 512x512 p5.js generative art composition of a flower with intricate "
+        "layered petals, curving stems, foliage, rich background texture, fine linework, and decorative framing."
+    ),
 }

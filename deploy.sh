@@ -38,6 +38,7 @@ sync_code() {
   rsync -az --timeout=60 --delete \
     --exclude '.venv/' --exclude 'runs/' --exclude 'logs/' --exclude 'hf/' --exclude '.uv-cache/' \
     --exclude '.ms-playwright/' --exclude '__pycache__/' --exclude '.pytest_cache/' --exclude '.git/' \
+    --exclude 'x-teaser/' \
     --rsync-path="mkdir -p ~/$REMOTE_DIR && rsync" \
     "$HERE/" "$REMOTE:$REMOTE_DIR/"
 }

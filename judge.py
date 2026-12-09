@@ -62,6 +62,32 @@ AESTHETICS: dict[str, dict] = {
         "silhouettes, grain/stipple texture, slight misregistration, no smooth gradients",
         "criteria": BASE_CRITERIA + [("style_fidelity", "unmistakably a two-colour risograph print as described", 3.0)],
     },
+    "indian": {
+        "brief": "a flower",
+        "style": "traditional Indian block-print / Kalamkari textile art: warm aged khadi cream background, rich natural-dye "
+        "palette of deep terracotta red, indigo blue, turmeric ochre, and forest green, symmetric pointed lotus petals, "
+        "concentric mandala/rangoli rings, paisley curves, fine dark ink outlines and decorative ornamental borders",
+        "criteria": BASE_CRITERIA + [("style_fidelity", "unmistakably traditional Indian block-print / Kalamkari floral design", 3.0)],
+    },
+    "japanese": {
+        "brief": "a flower",
+        "style": "traditional Japanese sumi-e ink-wash painting: warm ivory rice-paper background, expressive black and grey "
+        "calligraphic brush strokes of varying wetness, organic asymmetry, generous empty negative space, and a single small "
+        "vermilion red hanko seal accent",
+        "criteria": BASE_CRITERIA + [("style_fidelity", "unmistakably traditional Japanese sumi-e ink-wash design", 3.0)],
+    },
+    "moroccan": {
+        "brief": "a flower",
+        "style": "Moroccan Zellige mosaic tilework: intricate geometric 8- and 12-pointed star floral tessellations, "
+        "deep cobalt blue, turquoise teal, warm terracotta, saffron gold, crisp white grout lines, strict radial symmetry",
+        "criteria": BASE_CRITERIA + [("style_fidelity", "unmistakably Moroccan Zellige geometric mosaic design", 3.0)],
+    },
+    "dutch": {
+        "brief": "a flower",
+        "style": "traditional Dutch Delft Blue porcelain: pure glazed porcelain white background with exclusively deep cobalt "
+        "and pale sky-blue fine brushwork, ornate curling botanical stems, delicate petal shading, and decorative floral framing",
+        "criteria": BASE_CRITERIA + [("style_fidelity", "unmistakably Dutch Delft Blue cobalt-on-white porcelain design", 3.0)],
+    },
 }
 
 SYSTEM = (

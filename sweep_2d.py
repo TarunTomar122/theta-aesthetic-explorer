@@ -39,6 +39,10 @@ STYLE_NAMES = {
     "stained_glass": ("Cathedral Stained Glass", "Stained glass"),
     "risograph": ("Risograph Print", "Risograph"),
     "botanical": ("Botanical Study", "Botanical"),
+    "indian": ("Indian Block-Print & Kalamkari", "Indian"),
+    "japanese": ("Japanese Sumi-e Ink Wash", "Japanese"),
+    "moroccan": ("Moroccan Zellige Mosaic", "Moroccan"),
+    "dutch": ("Dutch Delft Blue Porcelain", "Dutch"),
 }
 
 
@@ -389,7 +393,7 @@ def real_sweep(a: argparse.Namespace) -> dict:
         if hasattr(args, k) and k not in skip:
             setattr(args, k, v)
     args.temperature = 0.0  # greedy: the weights are the only source of variation
-    args.prompt = a.prompt or NEUTRAL_PROMPT
+    args.prompt = a.prompt or cfg.get("prompt_text") or NEUTRAL_PROMPT
     args.judge = "heuristic"
     args.frames = a.frames
     args.pairs = max(1, math.ceil(len(pts) / 2))  # 1 + 2P >= grid points -> one slot per point

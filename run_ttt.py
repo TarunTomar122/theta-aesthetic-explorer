@@ -78,7 +78,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     g.add_argument("--lora-layers", default="all")
     g.add_argument("--lora-seed", type=int, default=0)
     g.add_argument("--init-adapter", default=None, help="start from an existing PEFT adapter directory")
-    g.add_argument("--prompt-preset", choices=["botanical", "neutral"], default="botanical")
+    g.add_argument("--prompt-preset", choices=sorted(PROMPTS), default="botanical")
     g.add_argument("--prompt", default=None)
     g.add_argument("--temperature", type=float, default=0.7)
     g.add_argument("--top-p", type=float, default=0.95)
@@ -326,11 +326,14 @@ class Experiment:
                        shaping=a.shaping, seed=a.seed, rounds=a.rounds)
         self.start_round = 0
         self.best = {"score": -1.0}
+        self.best_center = None
         if a.space == "theta":
             self.center = self.codec.x0.clone()
+            self.best_center = self.center.clone()
             self.es = AntitheticES(cfg, self.codec.dim, self.device)
         elif a.space == "raw":
             self.center = self.w0.clone()
+            self.best_center = self.center.clone()
             self.es = AntitheticES(cfg, self.gen.bank.n_params, self.device, scale=getattr(self, "raw_scale", None))
         else:
             self.center, self.es = None, None
@@ -342,6 +345,7 @@ class Experiment:
             self.best = st["best"]
             if self.es is not None:
                 self.center = st["center"].to(self.device)
+                self.best_center = st.get("best_center", st["center"]).to(self.device)
                 self.es.load_state_dict(st["es"])
             self.calib = st.get("calib", self.calib)
             log(f"resuming {self.run} at round {self.start_round}")
@@ -352,21 +356,26 @@ class Experiment:
         atomic_save({
             "space": self.a.space, "round_done": t, "best": self.best, "calib": self.calib,
             "center": None if self.center is None else self.center.cpu(),
+            "best_center": None if self.best_center is None else self.best_center.cpu(),
             "es": None if self.es is None else self.es.state_dict(),
         }, self.state_path)
+        save_x = self.best_center if self.best_center is not None else self.center
         if self.a.space == "theta":
-            self.codec.save_delta(self.run / "delta_z.pt", self.center,
-                                  meta={"round": t, "lora": self.calib["lora"], "base_model": self.a.base_model,
+            self.codec.save_delta(self.run / "delta_z.pt", save_x,
+                                  meta={"round": t, "best_score": self.best.get("score"), "lora": self.calib["lora"],
+                                        "base_model": self.a.base_model,
                                         "w0_source": self.a.init_adapter or f"peft_init(seed={self.a.lora_seed})"})
         elif self.a.space == "raw":
-            torch.save({"format": "theta-p5-delta-w/v1", "space": "raw", "delta": (self.center - self.w0).cpu(),
-                        "keys": self.gen.bank.keys(), "round": t}, self.run / "delta_w.pt")
+            torch.save({"format": "theta-p5-delta-w/v1", "space": "raw", "delta": (save_x - self.w0).cpu(),
+                        "keys": self.gen.bank.keys(), "round": t, "best_score": self.best.get("score")},
+                       self.run / "delta_w.pt")
 
     # ------------------------------------------------------------- weights
-    def center_weights(self) -> torch.Tensor:
+    def center_weights(self, x: torch.Tensor | None = None) -> torch.Tensor:
+        src = self.center if x is None else x
         if self.a.space == "theta":
-            return self.codec.weights(self.codec.project(self.center[None], self.a.latent_constraint, self.a.clip_mult))[0]
-        return self.center
+            return self.codec.weights(self.codec.project(src[None], self.a.latent_constraint, self.a.clip_mult))[0]
+        return src
 
     def population_weights(self, t: int) -> tuple[torch.Tensor, list[tuple[int, int]], dict]:
         a = self.a
@@ -462,11 +471,17 @@ class Experiment:
         center_scores = [r["score"] for r in recs if r["role"] == "center"]
 
         step = None
-        if self.es is not None:
-            self.center, step = self.es.step(self.center, t, cand_scores)
         best_rec = max(recs, key=lambda r: r["score"])
         if best_rec["score"] > self.best["score"]:
             self.best = {"score": best_rec["score"], "round": t, "name": best_rec["name"], "png": best_rec["png"], "js": best_rec["js"]}
+            if self.es is not None:
+                if best_rec["role"] == "center":
+                    self.best_center = self.center.clone()
+                else:
+                    pop_x, _ = self.es.population(self.center, t)
+                    self.best_center = pop_x[best_rec["cand"]].clone()
+        if self.es is not None:
+            self.center, step = self.es.step(self.center, t, cand_scores)
 
         srt = sorted(cand_scores)
         summary = {
@@ -491,7 +506,7 @@ class Experiment:
         import report
 
         if self.es is not None:
-            w = self.center_weights()
+            w = self.center_weights(self.best_center if self.best_center is not None else self.center)
             self.gen.bank.save_peft_adapter(w, self.run / "adapter_final", self.a.base_model,
                                             extra={"space": self.a.space, "rounds": self.a.rounds, "calib": self.calib})
         report.build(self.run)
