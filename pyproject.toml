@@ -1,0 +1,41 @@
+[project]
+name = "theta-p5-ttt"
+version = "0.1.0"
+description = "Zero-backprop test-time latent evolution of a LoRA'd code SLM in Theta weight space, judged by a local VLM on rendered p5.js art"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.9",
+    "torchvision>=0.24",
+    "transformers>=5.0",
+    "accelerate>=1.10",
+    "peft>=0.18",
+    "wsl-theta>=1.0.2",            # weightspacelabs/theta (real Theta inference package)
+    "diffusers>=0.41",
+    "huggingface-hub>=1.0",
+    "safetensors>=0.6",
+    "playwright>=1.55",
+    "pillow>=11",
+    "numpy>=2.1",
+    "matplotlib>=3.10",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.uv]
+package = false
+
+# CUDA 13.0 wheels on the Linux cluster (landonia11 / A6000, sm86); plain PyPI wheels on macOS for local dry runs.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"

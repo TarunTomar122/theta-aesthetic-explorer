@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+runs/
+logs/
+hf/
+.uv-cache/
+.ms-playwright/
+x-teaser/
