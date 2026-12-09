@@ -8,6 +8,10 @@ in real time.
     python explorer.py runs/dryrun-explorer/latent_grid.json            # -> explorer.html next to it
     python explorer.py runs/x/latent_grid.json --p5 relative            # reference assets/p5 instead
     python explorer.py runs/x/latent_grid.json --repo-url https://github.com/you/repo
+    python explorer.py runs/a/latent_grid.json runs/b/latent_grid.json --out explorer.html   # several style pairs
+
+With more than one manifest, every pair is embedded in the same page and a pill switcher above the
+toolbar swaps the thumbnail map, corner labels and live canvases. With one, the page is unchanged.
 """
 
 from __future__ import annotations
@@ -49,6 +53,24 @@ def page_data(manifest: dict, base_dir: Path) -> dict:
         data["points"][space] = out
     data["space_labels"] = {s: SPACE_LABELS.get(s, s) for s in manifest["spaces"]}
     return data
+
+
+def style_names(manifest: dict) -> tuple[str, str]:
+    sa, sb = manifest["styles"]["a"], manifest["styles"]["b"]
+    return sa.get("short") or sa["name"], sb.get("short") or sb["name"]
+
+
+def pair_label(manifest: dict) -> str:
+    return " \u00d7 ".join(style_names(manifest))
+
+
+def pairbar_html(labels: list[str]) -> str:
+    """Pill switcher between embedded style pairs; empty (no markup at all) for a single pair."""
+    if len(labels) < 2:
+        return ""
+    pills = "".join(f'<button class="pill" data-pair="{k}" aria-pressed="{str(k == 0).lower()}">{html.escape(lab)}</button>'
+                    for k, lab in enumerate(labels))
+    return f'<div class="pairbar" id="pairbar" role="group" aria-label="Style pair">{pills}</div>'
 
 
 PIPELINE = [  # key, title, two subtitle lines, fill, stroke
@@ -121,7 +143,19 @@ def pipeline_svg(layout: str, captions: dict) -> str:
 
 def render_html(manifest: dict, base_dir: Path, p5_mode: str = "inline", p5_path: str | Path | None = None,
                 out_html: Path | None = None, repo_url: str | None = None) -> str:
-    data = page_data(manifest, Path(base_dir))
+    return render_pairs([(manifest, Path(base_dir))], p5_mode, p5_path, out_html, repo_url)
+
+
+def render_pairs(pairs: list[tuple[dict, Path]], p5_mode: str = "inline", p5_path: str | Path | None = None,
+                 out_html: Path | None = None, repo_url: str | None = None) -> str:
+    """One page for one or more (manifest, base_dir) style pairs; the first pair is shown on load."""
+    if not pairs:
+        raise ValueError("need at least one manifest")
+    manifest, base_dir = pairs[0][0], Path(pairs[0][1])
+    if len(pairs) == 1:
+        data = page_data(manifest, base_dir)
+    else:
+        data = {"pairs": [{**page_data(m, Path(d)), "label": pair_label(m)} for m, d in pairs]}
     p5_file = ensure_p5(p5_path)
     if p5_mode == "inline":
         data["p5"] = {"mode": "inline"}
@@ -133,13 +167,14 @@ def render_html(manifest: dict, base_dir: Path, p5_mode: str = "inline", p5_path
     else:
         raise ValueError(f"unknown p5 mode {p5_mode!r}")
     sa, sb = manifest["styles"]["a"], manifest["styles"]["b"]
-    a_name, b_name = sa.get("short") or sa["name"], sb.get("short") or sb["name"]
+    a_name, b_name = style_names(manifest)
     title = f"Steering AI Aesthetics in Weight Space \u00b7 {a_name} \u00d7 {b_name}"
     repo_link = (f'<a class="link-pill" id="repo-link" href="{html.escape(repo_url, quote=True)}" rel="noopener">Code on GitHub</a>'
                  if repo_url else "")
     caps = pipeline_captions(manifest["prompt"])
     return (TEMPLATE.replace("__TITLE__", html.escape(title))
             .replace("__REPO_LINK__", repo_link)
+            .replace("__PAIRBAR__", pairbar_html([pair_label(m) for m, _ in pairs]))
             .replace("__PIPELINE_WIDE__", pipeline_svg("wide", caps))
             .replace("__PIPELINE_TALL__", pipeline_svg("tall", caps))
             .replace("__PIPELINE_HINT__", PIPELINE_HINT)
@@ -152,12 +187,15 @@ def render_html(manifest: dict, base_dir: Path, p5_mode: str = "inline", p5_path
             .replace("__DATA__", _json_for_script(data)))
 
 
-def build(manifest_path: str | Path, out_html: str | Path | None = None, p5_mode: str = "inline",
+def build(manifest_path: str | Path | list[str | Path], out_html: str | Path | None = None, p5_mode: str = "inline",
           p5_path: str | Path | None = None, repo_url: str | None = None) -> Path:
-    manifest_path = Path(manifest_path)
-    manifest = json.loads(manifest_path.read_text())
-    out = Path(out_html) if out_html else manifest_path.parent / "explorer.html"
-    out.write_text(render_html(manifest, manifest_path.parent, p5_mode, p5_path, out, repo_url), encoding="utf-8")
+    """Build explorer.html from one manifest path, or a list of them (one page with a pair switcher)."""
+    paths = [Path(x) for x in manifest_path] if isinstance(manifest_path, (list, tuple)) else [Path(manifest_path)]
+    if not paths:
+        raise ValueError("need at least one manifest")
+    pairs = [(json.loads(mp.read_text()), mp.parent) for mp in paths]
+    out = Path(out_html) if out_html else paths[0].parent / "explorer.html"
+    out.write_text(render_pairs(pairs, p5_mode, p5_path, out, repo_url), encoding="utf-8")
     return out
 
 
@@ -245,6 +283,10 @@ footer.foot a { color: var(--link); }
 .badge { display: inline-block; margin-top: 10px; font-family: var(--sans); font-size: 11px; letter-spacing: .12em;
          text-transform: uppercase; color: var(--hl); border: 1px solid rgba(192, 86, 43, .45); border-radius: 999px;
          padding: 1px 10px; background: rgba(253, 251, 247, .85); }
+
+/* style-pair switcher (only rendered with >1 manifest) */
+.pairbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-bottom: 12px; }
+.pairbar button.pill { font-family: var(--display); font-style: italic; font-size: 16px; padding: 4px 16px; }
 
 /* toolbar */
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin-bottom: 22px; }
@@ -364,7 +406,7 @@ details.drawer > summary:hover { border-color: var(--accent); color: var(--ink);
 
   <div class="prose intro">
     <p>Normally, if you want an AI to draw in a different style, you change the prompt. Ask for <q>a flower in ink wash</q> and you get ink wash. Here we do the opposite: the prompt is locked to <q>Draw a flower in p5.js,</q> and the only thing that changes is the model’s weights.</p>
-    <p>We taught a small code-writing model two looks, <em>__A_NAME__</em> and <em>__B_NAME__</em>, by nudging its weights and never its instructions. The map below lets you slide between them, blend them, and push past them while a live sketch redraws the flower.</p>
+    <p>We taught a small code-writing model two looks, <em class="name-a">__A_NAME__</em> and <em class="name-b">__B_NAME__</em>, by nudging its weights and never its instructions. The map below lets you slide between them, blend them, and push past them while a live sketch redraws the flower.</p>
   </div>
 
   <section id="demo">
@@ -373,6 +415,7 @@ details.drawer > summary:hover { border-color: var(--accent); color: var(--ink);
       <p class="lede">Every tile is a flower the model drew at that point. Drag across the map (or use the arrow keys). The big canvas runs the model’s actual code live.</p>
     </div>
   <div class="figure">
+  __PAIRBAR__
   <div class="toolbar" role="group" aria-label="Controls">
     <button class="pill" data-space="theta" aria-pressed="true">Theta</button>
     <button class="pill" data-space="raw" aria-pressed="false">Raw LoRA</button>
@@ -387,8 +430,8 @@ details.drawer > summary:hover { border-color: var(--accent); color: var(--ink);
       <div class="pad" id="pad" tabindex="0" role="slider" aria-label="2D style map">
         <div class="pad-grid" id="pad-grid"></div>
         <div class="corner bl">Default</div>
-        <div class="corner br">__A_NAME__</div>
-        <div class="corner tl">__B_NAME__</div>
+        <div class="corner br" id="corner-a">__A_NAME__</div>
+        <div class="corner tl" id="corner-b">__B_NAME__</div>
         <div class="corner tr">Blend</div>
         <div class="cursor" id="cursor"></div>
       </div>
@@ -437,7 +480,7 @@ details.drawer > summary:hover { border-color: var(--accent); color: var(--ink);
       <ul class="points">
         <li><b>Zero backpropagation.</b> We don’t compute gradients. We guess and check in parallel (a method called Evolution Strategies): try 16 slight weight nudges, render the flowers, let a vision-language judge pick the winners, and step in their direction.</li>
         <li><b>Why Theta instead of raw weights.</b> Blending or mutating a network’s raw weights usually breaks the code it writes. Theta compresses the adapter into a smooth latent space, so moving between styles stays coherent. Flip the <a href="#demo">Side-by-Side</a> toggle above to compare.</li>
-        <li><b>Style lives in the weights, not the prompt.</b> The code model never sees the words <q>__A_FULL__</q> or <q>__B_FULL__</q>. Only the judge knows the target look.</li>
+        <li><b>Style lives in the weights, not the prompt.</b> The code model never sees the words <q class="full-a">__A_FULL__</q> or <q class="full-b">__B_FULL__</q>. Only the judge knows the target look.</li>
       </ul>
     </div>
   </section>
@@ -450,26 +493,32 @@ details.drawer > summary:hover { border-color: var(--accent); color: var(--ink);
 <script>
 (() => {
 'use strict';
-const DATA = JSON.parse(document.getElementById('grid-data').textContent);
-const AL = DATA.alphas, BE = DATA.betas, SPACES = DATA.spaces;
-const SHORT = {
-  a: DATA.styles.a.short || DATA.styles.a.name,
-  b: DATA.styles.b.short || DATA.styles.b.name,
-};
+const ROOT = JSON.parse(document.getElementById('grid-data').textContent);
+const PAIRS = ROOT.pairs || [ROOT];  // one manifest -> the root itself; several -> {pairs: [...]}
 const $ = (id) => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const nearestIdx = (arr, v) => arr.reduce((best, x, k) => Math.abs(x - v) < Math.abs(arr[best] - v) ? k : best, 0);
-const amin = Math.min(...AL), amax = Math.max(...AL), bmin = Math.min(...BE), bmax = Math.max(...BE);
 
-if (DATA.dry_run) $('badge-wrap').innerHTML = '<span class="badge">dry-run preview</span>';
-
+// per-pair view of the data (reassigned by loadPair)
+let DATA, AL, BE, SPACES, SHORT, amin, amax, bmin, bmax, loop;
 const grid = {};
-for (const sp of SPACES) {
-  grid[sp] = AL.map(() => BE.map(() => null));
-  for (const p of DATA.points[sp]) grid[sp][p.i][p.j] = p;
+function loadPair(k) {
+  DATA = PAIRS[k];
+  AL = DATA.alphas; BE = DATA.betas; SPACES = DATA.spaces;
+  SHORT = { a: DATA.styles.a.short || DATA.styles.a.name, b: DATA.styles.b.short || DATA.styles.b.name };
+  amin = Math.min(...AL); amax = Math.max(...AL); bmin = Math.min(...BE); bmax = Math.max(...BE);
+  for (const sp of Object.keys(grid)) delete grid[sp];
+  for (const sp of SPACES) {
+    grid[sp] = AL.map(() => BE.map(() => null));
+    for (const p of DATA.points[sp]) grid[sp][p.i][p.j] = p;
+  }
+  loop = [[0, 0], [Math.min(1, amax), 0], [Math.min(1, amax), Math.min(1, bmax)], [0, Math.min(1, bmax)]];
 }
+loadPair(0);
 
-const state = { space: SPACES[0], compare: false, a: 0, b: 0, cell: [nearestIdx(AL, 0), nearestIdx(BE, 0)], diff: false, walking: false };
+if (PAIRS.some((p) => p.dry_run)) $('badge-wrap').innerHTML = '<span class="badge">dry-run preview</span>';
+
+const state = { pair: 0, space: SPACES[0], compare: false, a: 0, b: 0, cell: [nearestIdx(AL, 0), nearestIdx(BE, 0)], diff: false, walking: false };
 const point = (sp = state.space, c = state.cell) => grid[sp] && grid[sp][c[0]][c[1]];
 const otherSpace = () => SPACES.find((s) => s !== state.space) || null;
 
@@ -619,7 +668,6 @@ document.querySelectorAll('[data-space]').forEach((b) => b.addEventListener('cli
 $('compare').addEventListener('click', () => setCompare(!state.compare));
 
 let walkRaf = null, walkT0 = 0;
-const loop = [[0, 0], [Math.min(1, amax), 0], [Math.min(1, amax), Math.min(1, bmax)], [0, Math.min(1, bmax)]];
 function walkAt(u) {
   const n = loop.length, s = u * n, k = Math.floor(s), t = s - k;
   const P = (m) => loop[((m % n) + n) % n];
@@ -641,7 +689,7 @@ function stopWalk() {
 $('walk').addEventListener('click', () => state.walking ? stopWalk() : (cancelAnimationFrame(tween), startWalk()));
 
 // ------------------------------------------------------------------ live p5 iframes (1 or 2)
-const P5CFG = DATA.p5;
+const P5CFG = ROOT.p5;
 const BOOT = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;height:100%;overflow:hidden;background:#f3efe8}
 body{display:flex;align-items:center;justify-content:center}
@@ -693,7 +741,7 @@ function runIn(runner, p) {
 }
 
 const runnerA = makeRunner($('live'));
-const runnerB = SPACES.length >= 2 ? makeRunner($('live-b')) : null;
+const runnerB = PAIRS.some((p) => p.spaces.length >= 2) ? makeRunner($('live-b')) : null;
 let liveTimer = null;
 function scheduleLive() {
   clearTimeout(liveTimer);
@@ -783,12 +831,40 @@ document.querySelectorAll('.pipeline .node').forEach((n) => {
   n.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pickStep(n.dataset.step); } });
 });
 
+// ------------------------------------------------------------------ style-pair switcher (>1 manifest)
+function updatePairbar() {
+  document.querySelectorAll('[data-pair]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.pair) === state.pair)));
+}
+function setPair(k) {
+  k = Number(k);
+  if (k === state.pair || !PAIRS[k]) return;
+  stopWalk(); cancelAnimationFrame(tween);
+  loadPair(k);
+  state.pair = k;
+  if (!SPACES.includes(state.space)) state.space = SPACES[0];
+  if (SPACES.length < 2) state.compare = false;
+  const setText = (sel, txt) => document.querySelectorAll(sel).forEach((el) => { el.textContent = txt; });
+  setText('#corner-a, .name-a', SHORT.a);
+  setText('#corner-b, .name-b', SHORT.b);
+  setText('.full-a', DATA.styles.a.name);
+  setText('.full-b', DATA.styles.b.name);
+  document.title = `Steering AI Aesthetics in Weight Space · ${SHORT.a} × ${SHORT.b}`;
+  state.a = clamp(state.a, amin, amax); state.b = clamp(state.b, bmin, bmax);  // keep the cursor where it was
+  state.cell = [nearestIdx(AL, state.a), nearestIdx(BE, state.b)];
+  updatePairbar();
+  updateToolbar();
+  buildPadGrid();
+  setCursor(state.a, state.b);
+  onCell();
+}
+document.querySelectorAll('[data-pair]').forEach((b) => b.addEventListener('click', () => setPair(b.dataset.pair)));
+
 // ------------------------------------------------------------------ boot
 updateToolbar();
 buildPadGrid();
 setCursor(0, 0);
 onCell();
-window.__explorer = { state, grid, setCursor, setSpace, setCompare, glideTo, startWalk, stopWalk, point, pickStep };
+window.__explorer = { state, grid, setCursor, setSpace, setCompare, setPair, pairs: PAIRS.length, glideTo, startWalk, stopWalk, point, pickStep };
 })();
 </script>
 </body>
@@ -798,13 +874,13 @@ window.__explorer = { state, grid, setCursor, setSpace, setCompare, glideTo, sta
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("manifest", help="latent_grid.json")
-    ap.add_argument("--out", default=None, help="output html (default: explorer.html next to the manifest)")
+    ap.add_argument("manifest", nargs="+", help="latent_grid.json (several = one page with a style-pair switcher)")
+    ap.add_argument("--out", default=None, help="output html (default: explorer.html next to the first manifest)")
     ap.add_argument("--p5", choices=["inline", "relative"], default="inline")
     ap.add_argument("--p5-path", default=None)
     ap.add_argument("--repo-url", default=None, help="adds a 'Code on GitHub' pill link to the header")
     a = ap.parse_args(argv)
-    print(build(a.manifest, a.out, a.p5, a.p5_path, a.repo_url))
+    print(build(a.manifest[0] if len(a.manifest) == 1 else a.manifest, a.out, a.p5, a.p5_path, a.repo_url))
     return 0
 
 

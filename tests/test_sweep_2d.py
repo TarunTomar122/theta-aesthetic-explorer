@@ -199,6 +199,95 @@ def test_explorer_html_is_self_contained(tmp_path):
     assert d["p5"]["mode"] == "relative" and d["p5"]["src"].endswith(".min.js") and len(rel) < len(html) - 100_000
 
 
+def _culture_manifests(tmp_path):
+    """Three style-pair manifests in sibling dirs; the second has only the theta space and a 2x2 grid."""
+    specs = [("indian", "japanese", ("theta", "raw"), (0.0, 1.0, 1.25)), ("indian", "moroccan", ("theta",), (0.0, 1.0)),
+             ("japanese", "dutch", ("theta", "raw"), (0.0, 1.0, 1.25))]
+    paths = []
+    for a, b, spaces, A in specs:
+        d = tmp_path / f"{a}-{b}"
+        d.mkdir()
+        m = _fake_manifest(d, spaces=spaces, A=A)
+        m["styles"] = {"a": sw.style_meta(a), "b": sw.style_meta(b)}
+        (d / "latent_grid.json").write_text(json.dumps(m))
+        paths.append(d / "latent_grid.json")
+    return paths
+
+
+def test_explorer_single_manifest_has_no_pair_switcher(tmp_path):
+    m = _fake_manifest(tmp_path)
+    (tmp_path / "latent_grid.json").write_text(json.dumps(m))
+    html = explorer.build(tmp_path / "latent_grid.json").read_text()
+    as_list = explorer.build([tmp_path / "latent_grid.json"], tmp_path / "list.html").read_text()
+    assert html == as_list  # a one-element list is the single-manifest page, byte for byte
+    assert 'id="pairbar"' not in html and "data-pair=" not in html
+    assert "pairs" not in _script_json(html, "grid-data")
+
+
+def test_explorer_multi_manifest_embeds_every_pair(tmp_path):
+    paths = _culture_manifests(tmp_path)
+    out = explorer.build(paths, tmp_path / "explorer.html")
+    html = out.read_text()
+    bar = re.search(r'<div class="pairbar" id="pairbar".*?</div>', html, re.S).group(0)
+    assert re.findall(r'data-pair="(\d)" aria-pressed="(\w+)">([^<]+)<', bar) == [
+        ("0", "true", "Indian × Japanese"), ("1", "false", "Indian × Moroccan"), ("2", "false", "Japanese × Dutch")]
+    assert html.index('id="pairbar"') < html.index('class="toolbar"')
+    data = _script_json(html, "grid-data")
+    assert data["p5"] == {"mode": "inline"} and [p["label"] for p in data["pairs"]] == [
+        "Indian × Japanese", "Indian × Moroccan", "Japanese × Dutch"]
+    assert [p["spaces"] for p in data["pairs"]] == [["theta", "raw"], ["theta"], ["theta", "raw"]]
+    for p in data["pairs"]:  # thumbnails resolve against each manifest's own directory
+        assert all(q["img"].startswith("data:image/jpeg;base64,") for sp in p["spaces"] for q in p["points"][sp])
+    assert "<title>Steering AI Aesthetics in Weight Space · Indian × Japanese</title>" in html
+    assert 'id="corner-a">Indian<' in html and 'id="corner-b">Japanese<' in html
+    # CLI: several positional manifests + --out
+    cli_out = tmp_path / "cli.html"
+    assert explorer.main([*map(str, paths), "--out", str(cli_out), "--p5", "relative"]) == 0
+    assert len(_script_json(cli_out.read_text(), "grid-data")["pairs"]) == 3
+
+
+@needs_chromium
+def test_explorer_pair_switcher_in_chromium(tmp_path):
+    from playwright.sync_api import sync_playwright
+
+    out = explorer.build(_culture_manifests(tmp_path), tmp_path / "explorer.html")
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(headless=True, args=["--disable-accelerated-2d-canvas"])
+        page = b.new_page(viewport={"width": 1280, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("https://fonts.*/**", lambda r: r.abort())
+        page.goto(out.as_uri())
+        page.frame_locator("#live").locator("canvas").first.wait_for(timeout=10_000)
+        assert page.locator("#pairbar").is_visible() and page.locator("#pairbar [data-pair]").count() == 3
+        assert page.locator("#pad-grid .pad-tile").count() == 6
+        page.evaluate("window.__explorer.setSpace('raw'); window.__explorer.setCursor(1.25, 1.0)")
+        page.click("#compare")
+        # theta-only 2x2 pair: compare and raw drop away, cursor clamps onto the smaller grid
+        page.click('#pairbar [data-pair="1"]')
+        st = page.evaluate("({pair: window.__explorer.state.pair, space: window.__explorer.state.space,"
+                           " compare: window.__explorer.state.compare, cell: window.__explorer.state.cell})")
+        assert st == {"pair": 1, "space": "theta", "compare": False, "cell": [1, 1]}
+        assert page.locator("#pad-grid .pad-tile").count() == 4 and page.locator("#pad-grid .pad-tile.sel").count() == 1
+        assert page.locator("#corner-a").inner_text() == "Indian" and page.locator("#corner-b").inner_text() == "Moroccan"
+        assert not page.locator("#compare").is_visible() and not page.locator("#card-b").is_visible()
+        assert page.locator('#pairbar [data-pair="1"]').get_attribute("aria-pressed") == "true"
+        assert page.title().endswith("Indian × Moroccan") and "Moroccan Zellige Mosaic" in page.locator(".full-b").inner_text()
+        page.click('#pairbar [data-pair="2"]')
+        assert page.locator("#corner-a").inner_text() == "Japanese" and page.locator("#corner-b").inner_text() == "Dutch"
+        assert page.locator("#pad-grid .pad-tile").count() == 6 and page.locator("#compare").is_visible()
+        page.click("#compare")
+        page.frame_locator("#live-b").locator("canvas").first.wait_for(timeout=10_000)
+        page.wait_for_timeout(300)
+        assert page.frame_locator("#live").locator("canvas").count() >= 1
+        assert page.evaluate("document.documentElement.scrollWidth") <= 1280
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(200)
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        b.close()
+    assert errors == []
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("mix", [StyleMix(0, 0), StyleMix(1, 0), StyleMix(0, 1), StyleMix(1, 1), StyleMix(1.25, 1.25, 0.9),
                                  StyleMix(0.5, 0.25, 0.2)])

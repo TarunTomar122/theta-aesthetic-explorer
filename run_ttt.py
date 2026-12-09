@@ -8,6 +8,10 @@
 Each round: build 2P perturbed adapters (+ the current centre) -> one batched generate
 -> extract + render every sketch in one persistent Chromium page -> VLM judge -> rank-shaped
 antithetic ES update. Everything is journaled per round; rerunning the same command resumes.
+
+--elitist (default on) adds a gentle pull toward the round's top valid candidates that beat the centre
+(--elite-pull, --elite-k) and a rollback guard that restores the best centre seen so far when the
+centre's score collapses (--rollback-frac, --rollback-min-score, --rollback-damp). --no-elitist = plain ES.
 """
 
 from __future__ import annotations
@@ -61,6 +65,15 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="raw noise: per-tensor RMS of theta-induced weight change (rms), then rescaled to the same functional KL (kl)")
     g.add_argument("--raw-sigma", type=float, default=None, help="--raw-match fixed: uniform raw noise std")
     g.add_argument("--fail-score", type=float, default=0.0)
+    g.add_argument("--elitist", action=argparse.BooleanOptionalAction, default=True,
+                   help="elite pull + centre rollback guard (--no-elitist = plain antithetic ES)")
+    g.add_argument("--elite-pull", type=float, default=0.25, help="pull fraction toward the mean of the round's elites")
+    g.add_argument("--elite-k", type=int, default=2, help="elites = top-k valid candidates scoring above the centre")
+    g.add_argument("--rollback", action=argparse.BooleanOptionalAction, default=True,
+                   help="restore the best centre when the centre's score collapses (needs --elitist)")
+    g.add_argument("--rollback-frac", type=float, default=0.5, help="collapse = centre < frac * previous centre score")
+    g.add_argument("--rollback-min-score", type=float, default=1.5, help="guard only arms once the centre scored >= this")
+    g.add_argument("--rollback-damp", type=float, default=0.7, help="lr multiplier applied on each rollback")
     # Theta
     g = ap.add_argument_group("theta")
     g.add_argument("--theta-model", default="theta-200M", help="theta-200M | theta-1B | theta-3B | local path")
@@ -323,10 +336,14 @@ class Experiment:
         a = self.a
         cfg = ESConfig(n_pairs=a.pairs, sigma=a.sigma if a.space == "theta" else 1.0, lr=a.lr,
                        lr_min_frac=a.lr_min_frac, sigma_decay=a.sigma_decay, momentum=a.momentum,
-                       shaping=a.shaping, seed=a.seed, rounds=a.rounds)
+                       shaping=a.shaping, seed=a.seed, rounds=a.rounds,
+                       elite_pull=a.elite_pull if a.elitist else 0.0, elite_k=a.elite_k,
+                       rollback=bool(a.elitist and a.rollback), rollback_frac=a.rollback_frac,
+                       rollback_min_score=a.rollback_min_score, rollback_damp=a.rollback_damp)
         self.start_round = 0
         self.best = {"score": -1.0}
         self.best_center = None
+        self.best_center_score = float("-inf")  # evaluated score of best_center (centre mean or candidate mean)
         if a.space == "theta":
             self.center = self.codec.x0.clone()
             self.best_center = self.center.clone()
@@ -345,7 +362,9 @@ class Experiment:
             self.best = st["best"]
             if self.es is not None:
                 self.center = st["center"].to(self.device)
-                self.best_center = st.get("best_center", st["center"]).to(self.device)
+                bc = st.get("best_center")
+                self.best_center = (bc if bc is not None else st["center"]).to(self.device)
+                self.best_center_score = st.get("best_center_score", st["best"].get("score", float("-inf")))
                 self.es.load_state_dict(st["es"])
             self.calib = st.get("calib", self.calib)
             log(f"resuming {self.run} at round {self.start_round}")
@@ -357,17 +376,20 @@ class Experiment:
             "space": self.a.space, "round_done": t, "best": self.best, "calib": self.calib,
             "center": None if self.center is None else self.center.cpu(),
             "best_center": None if self.best_center is None else self.best_center.cpu(),
+            "best_center_score": self.best_center_score,
             "es": None if self.es is None else self.es.state_dict(),
         }, self.state_path)
         save_x = self.best_center if self.best_center is not None else self.center
         if self.a.space == "theta":
             self.codec.save_delta(self.run / "delta_z.pt", save_x,
-                                  meta={"round": t, "best_score": self.best.get("score"), "lora": self.calib["lora"],
+                                  meta={"round": t, "best_score": self.best.get("score"),
+                                        "best_center_score": self.best_center_score, "lora": self.calib["lora"],
                                         "base_model": self.a.base_model,
                                         "w0_source": self.a.init_adapter or f"peft_init(seed={self.a.lora_seed})"})
         elif self.a.space == "raw":
             torch.save({"format": "theta-p5-delta-w/v1", "space": "raw", "delta": (save_x - self.w0).cpu(),
-                        "keys": self.gen.bank.keys(), "round": t, "best_score": self.best.get("score")},
+                        "keys": self.gen.bank.keys(), "round": t, "best_score": self.best.get("score"),
+                        "best_center_score": self.best_center_score},
                        self.run / "delta_w.pt")
 
     # ------------------------------------------------------------- weights
@@ -468,25 +490,24 @@ class Experiment:
         for k in range(self.K):
             ss = [r["score"] for r in recs if r["role"] == "cand" and r["cand"] == k]
             cand_scores[k] = sum(ss) / len(ss)
+        cand_valid = [all(not r["failure"] for r in recs if r["role"] == "cand" and r["cand"] == k) for k in range(self.K)]
         center_scores = [r["score"] for r in recs if r["role"] == "center"]
+        center_score = sum(center_scores) / len(center_scores) if center_scores else None
 
         step = None
         best_rec = max(recs, key=lambda r: r["score"])
-        if best_rec["score"] > self.best["score"]:
+        if best_rec["score"] > self.best["score"]:  # best single sketch (report)
             self.best = {"score": best_rec["score"], "round": t, "name": best_rec["name"], "png": best_rec["png"], "js": best_rec["js"]}
-            if self.es is not None:
-                if best_rec["role"] == "center":
-                    self.best_center = self.center.clone()
-                else:
-                    pop_x, _ = self.es.population(self.center, t)
-                    self.best_center = pop_x[best_rec["cand"]].clone()
         if self.es is not None:
-            self.center, step = self.es.step(self.center, t, cand_scores)
+            self._update_best_center(t, cand_scores, cand_valid, center_score)
+            self.center, step = self.es.step(self.center, t, cand_scores, center_score=center_score,
+                                             valid=cand_valid, fallback=self.best_center)
 
         srt = sorted(cand_scores)
         summary = {
             "round": t, "space": a.space,
-            "center_score": sum(center_scores) / len(center_scores) if center_scores else None,
+            "center_score": center_score,
+            "best_center_score": None if self.es is None or self.best_center_score == float("-inf") else self.best_center_score,
             "pop_best": srt[-1], "pop_median": srt[len(srt) // 2], "pop_mean": sum(srt) / len(srt),
             "pop_scores": cand_scores,
             "fail_rate": sum(1 for r in recs if r["failure"]) / len(recs),
@@ -500,6 +521,20 @@ class Experiment:
         with open(self.run / "journal.jsonl", "a") as f:
             f.write(json.dumps(summary) + "\n")
         return summary
+
+    def _update_best_center(self, t: int, cand_scores: list[float], cand_valid: list[bool], center_score: float | None) -> None:
+        """best_center = whichever latent scored highest so far: the evaluated centre (mean over its samples)
+        or a valid candidate (mean over its CRN samples). This is what delta_z.pt / adapter_final save."""
+        options = []
+        if center_score is not None:
+            options.append((center_score, None))
+        options += [(cand_scores[k], k) for k in range(self.K) if cand_valid[k]]
+        if not options:
+            return
+        score, k = max(options, key=lambda o: o[0])
+        if score > self.best_center_score:
+            self.best_center_score = float(score)
+            self.best_center = self.center.clone() if k is None else self.es.population(self.center, t)[0][k].clone()
 
     # ----------------------------------------------------------------- main
     def finish(self) -> None:
@@ -544,6 +579,8 @@ class Experiment:
             log(f"round {t:3d} | centre {s['center_score'] if s['center_score'] is not None else float('nan'):5.2f} | "
                 f"pop best {s['pop_best']:5.2f} med {s['pop_median']:5.2f} | fail {s['fail_rate']:.0%} | "
                 f"|a| {es.get('grad_signal', 0):.2f} step {es.get('step_norm', 0):.3g} | "
+                + (f"elite {es['n_elite']} | " if es.get("n_elite") else "")
+                + (f"ROLLBACK -> best centre ({s['best_center_score']:.2f}), lr x{es['lr_mult']:.2f} | " if es.get("rolled_back") else "")
                 + " ".join(f"{k} {v:.1f}s" for k, v in s["timings"].items() if k in ("decode", "generate", "render", "judge")))
             try:
                 report.build(self.run)
