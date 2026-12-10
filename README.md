@@ -66,3 +66,17 @@ uv run python sweep_2d.py --delta-a runs/indian-theta --delta-b runs/japanese-th
 # 3. Zero-shot OOD non-flower transfer
 uv run python ood_transfer.py --runs indian=runs/indian-theta japanese=runs/japanese-theta --out runs/ood
 ```
+
+## SD-Turbo variant (diffusion paintings instead of p5.js)
+
+Same idea, but the generator is one-step `stabilityai/sd-turbo` and the judge is CLIP ViT-L/14. Every candidate paints `"a flower"` from the **same fixed noise**, so all differences come from a rank-4 UNet LoRA that Theta encodes (`w = w₀ + dec(z) − dec(z₀)`). The default `--lora-scope up-cross` (decoder cross-attention, 235k params, ~13 Theta windows) keeps a round at roughly 4 s on an A6000. `--lora-scope all` covers every attention projection (830k params) but is ~50 windows, so about 3× slower.
+
+```bash
+uv run python sd_theta_ttt.py --style indian --space theta --run-dir runs/sd-indian-theta      # 200 rounds
+uv run python sd_sweep_2d.py --runs indian=runs/sd-indian-theta japanese=runs/sd-japanese-theta --out runs/sd-explorer
+uv run python sd_sweep_2d.py --dry-run          # CPU preview with tiny random models (~30 s)
+
+# cluster: prefetch once, then theta + raw for two styles -> runs/sd-explorer/{explorer.html, ood_grid.png}
+PREFETCH_ARGS="--sd --with-embedder" ./deploy.sh setup
+./deploy.sh sd STYLES="indian japanese"
+```

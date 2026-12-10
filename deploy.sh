@@ -8,6 +8,9 @@
 #   ./deploy.sh submit [VAR=VALUE ...]       sync + sbatch (vars: SPACES RUN_TAG EXTRA_ARGS STAGE_LOCAL WALLTIME_MIN)
 #   ./deploy.sh sweep [VAR=VALUE ...]        sync + sbatch theta-p5-sweep.sbatch: two prompt-blind styles -> 2D explorer
 #                                            (vars: RUN_TAG AESTHETICS SPACES EXTRA_ARGS SWEEP_ARGS SWEEP_RESERVE_MIN)
+#   ./deploy.sh sd [VAR=VALUE ...]           sync + sbatch theta-sd-turbo.sbatch: SD-Turbo Theta evolution -> runs/sd-explorer
+#                                            (vars: RUN_TAG STYLES SPACES ROUNDS EXTRA_ARGS SWEEP_ARGS; needs
+#                                            PREFETCH_ARGS="--sd --with-embedder" ./deploy.sh setup once)
 #   ./deploy.sh status [RUN_TAG]             queue, log tail and journal tail
 #   ./deploy.sh fetch [RUN_TAG]              pull runs/<RUN_TAG>-* back to ./runs
 #   ./deploy.sh demo                         local CPU dry run -> runs/dryrun-explorer/explorer.html (no ssh)
@@ -77,6 +80,11 @@ du -sh hf 2>/dev/null || true" ;;
     for kv in "$@"; do exports="$exports,$kv"; done
     guard 2; sync_code
     remote "mkdir -p logs && sbatch --export='$exports' theta-p5-sweep.sbatch && squeue -u \$USER -h -o '%.10i %.20j %.8T %.10M %.16R' | grep theta-p5 || true" ;;
+  sd)
+    exports="ALL"
+    for kv in "$@"; do exports="$exports,$kv"; done
+    guard 2; sync_code
+    remote "mkdir -p logs && sbatch --export='$exports' theta-sd-turbo.sbatch && squeue -u \$USER -h -o '%.10i %.20j %.8T %.10M %.16R' | grep theta-p5 || true" ;;
   demo)
     cd "$HERE" && uv run python sweep_2d.py --dry-run --out runs/dryrun-explorer "$@" ;;
   status)
@@ -92,5 +100,5 @@ for j in runs/$tag-*/journal.jsonl; do [ -f \"\$j\" ] && { echo \"== \$j\"; tail
     rsync -az --timeout=60 --include "$tag-*/***" --exclude '*' "$REMOTE:$REMOTE_DIR/runs/" "$HERE/runs/"
     echo "fetched runs/$tag-* (open runs/$tag-theta/report.html, runs/$tag-compare/comparison.html, runs/$tag-explorer/explorer.html)" ;;
   *)
-    sed -n '2,18p' "$0"; exit 1 ;;
+    sed -n '2,21p' "$0"; exit 1 ;;
 esac

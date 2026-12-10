@@ -1,7 +1,7 @@
 """Download everything a GPU job needs, on a networked host (laptop or the mlp login node).
 
 Afterwards jobs run with HF_HUB_OFFLINE=1: generator, judge, Theta (+ its bundled LAPE store),
-p5.min.js and (optionally) Qwen3-Embedding-8B for LAPE keys missing from Theta's store.
+p5.min.js and (optionally) Qwen3-Embedding-8B for LAPE keys missing from Theta's store, SD-Turbo + CLIP (--sd).
 
     HF_HOME=~/theta-p5/hf uv run python prefetch.py --theta theta-200M,theta-1B
 """
@@ -26,6 +26,7 @@ def main() -> None:
     ap.add_argument("--theta", default="theta-200M", help="comma list of theta-200M,theta-1B,theta-3B")
     ap.add_argument("--with-embedder", action="store_true", help="also fetch Qwen/Qwen3-Embedding-8B (~16 GB)")
     ap.add_argument("--extra", default="", help="comma list of extra repos (e.g. LiquidAI/LFM2-1.2B)")
+    ap.add_argument("--sd", action="store_true", help="also fetch stabilityai/sd-turbo (fp16 variant) + openai/clip-vit-large-patch14")
     a = ap.parse_args()
     os.environ["P5_ALLOW_DOWNLOAD"] = "1"
     print("p5.js:", ensure_p5(), flush=True)
@@ -36,6 +37,10 @@ def main() -> None:
 
         print("embedder:", snapshot_download("Qwen/Qwen3-Embedding-8B", allow_patterns=WEIGHTS), flush=True)
         snapshot_download("Qwen/Qwen3-Embedding-8B", revision=LAPE_CONFIG["tokenizer_revision"], allow_patterns=["tokenizer*", "*.json", "*.txt"])
+    if a.sd:
+        sd_files = ["model_index.json", "*/*.json", "*/*.txt", "tokenizer/*", "*/*.fp16.safetensors"]
+        print("sd-turbo:", snapshot_download("stabilityai/sd-turbo", allow_patterns=sd_files), flush=True)
+        print("clip:", snapshot_download("openai/clip-vit-large-patch14", allow_patterns=WEIGHTS), flush=True)
     for repo in repos:
         print(repo, "->", snapshot_download(repo, allow_patterns=WEIGHTS + ["model/*", "preprocessing/*"]), flush=True)
     print("HF_HOME =", os.environ.get("HF_HOME", "~/.cache/huggingface"))
