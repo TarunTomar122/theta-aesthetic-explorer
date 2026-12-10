@@ -62,6 +62,21 @@ STYLES = {
         "prompt": "traditional Japanese sumi-e ink-wash painting of a flower on warm rice paper, expressive black "
                   "calligraphic brush strokes, minimal negative space, small vermilion red hanko seal",
     },
+    "sumie": {
+        "name": "Japanese Sumi-e Ink", "short": "Japanese",
+        "prompt": "traditional Japanese sumi-e painting of a flowering plum branch, bold black ink brush strokes on plain "
+                  "white rice paper, lots of empty white space, a few pale pink blossoms, small red hanko seal",
+    },
+    "ukiyoe": {
+        "name": "Japanese Ukiyo-e Woodblock", "short": "Japanese",
+        "prompt": "traditional Japanese ukiyo-e woodblock print of a flower by Hokusai and Hiroshige, crisp Prussian blue "
+                  "and warm ivory paper, bold black ink outlines, flat woodblock color blocks, delicate cherry blossoms",
+    },
+    "anime": {
+        "name": "Japanese Anime · Studio Ghibli", "short": "Anime",
+        "prompt": "Japanese anime illustration of a flower in Studio Ghibli and Makoto Shinkai style, vibrant cel-shaded "
+                  "colors, crisp clean anime lineart, luminous bright sky blue background, glowing sakura petals",
+    },
     "moroccan": {
         "name": "Moroccan Zellige Mosaic", "short": "Moroccan",
         "prompt": "Moroccan Zellige geometric mosaic tilework of a flower, intricate 8-pointed star patterns, cobalt blue, "

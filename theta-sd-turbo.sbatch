@@ -39,7 +39,7 @@ SWEEP_ARGS="${SWEEP_ARGS:-}"
 SWEEP_RESERVE_MIN="${SWEEP_RESERVE_MIN:-12}"
 STAGE_LOCAL="${STAGE_LOCAL:-1}"
 read -r -a STYLE_LIST <<< "$STYLES"
-[ ${#STYLE_LIST[@]} -ge 2 ] || die "STYLES needs at least two styles (got '$STYLES')"
+[ ${#STYLE_LIST[@]} -ge 1 ] || die "STYLES is empty"  # the 2D sweep below still needs two finished styles
 
 export UV_PROJECT_ENVIRONMENT="$PROJECT/.venv"
 export UV_CACHE_DIR="$PROJECT/.uv-cache"
